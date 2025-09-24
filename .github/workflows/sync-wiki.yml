@@ -1,0 +1,75 @@
+name: Sync ESOP Terms to Wiki
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ESOP Wiki/ESOP Terms/**.md'
+      - '.github/workflows/sync-wiki.yml'
+
+jobs:
+  publish-wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repo
+        uses: actions/checkout@v4
+
+      - name: Checkout wiki repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}.wiki
+          token: ${{ secrets.WIKI_TOKEN }}
+          path: wiki
+
+      - name: Copy term pages into wiki root (preserve names)
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          SRC_DIR="ESOP Wiki/ESOP Terms"
+          mkdir -p "wiki"
+          # Copy *.md from terms into wiki; preserve existing wiki pages (like Home.md)
+          find "$SRC_DIR" -type f -name '*.md' -print0 | while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            # Normalize underscores to spaces for nicer wiki titles
+            base="${base//_/ }"
+            # Collapse multiple spaces
+            base="$(echo "$base" | tr -s ' ')"
+            cp "$f" "wiki/$base"
+          done
+
+      - name: Generate/refresh _Sidebar.md with alphabetical index
+        shell: bash
+        run: |
+          python3 - << 'PY'
+          import pathlib
+          root = pathlib.Path('wiki')
+          skip = {'Home.md','_Sidebar.md','_Header.md','_Footer.md'}
+          pages = [p for p in root.glob('*.md') if p.name not in skip]
+          pages.sort(key=lambda p: p.stem.casefold())
+          with open(root/'_Sidebar.md','w', encoding='utf-8') as f:
+              f.write('[[Home]]\n\n')
+              f.write('## Terms\n')
+              current = None
+              for p in pages:
+                  title = p.stem
+                  # Section letters for quick scan (A, B, C…)
+                  letter = title[0].upper()
+                  if letter != current:
+                      current = letter
+                      f.write(f'\n### {letter}\n')
+                  f.write(f'- [[{title}]]\n')
+          PY
+
+      - name: Commit & push wiki changes
+        shell: bash
+        run: |
+          cd wiki
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Sync ESOP Terms from main repo and update sidebar"
+            git push
+          fi
